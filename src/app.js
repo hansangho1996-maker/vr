@@ -3,7 +3,7 @@ import { transposeChordText, detectKey as detectChordKey } from './chords.js';
 import { transposeMusicXml, detectKey as detectXmlKey } from './musicxml.js';
 import { SAMPLE_MUSICXML, SAMPLE_CHORDS } from './sample.js';
 import { isChordLine } from './chords.js';
-import { buildSystemPrompt, buildFixPrompt, buildVerifyPrompt, buildGroupingPrompt, parseGroups, extractJson, validateSystem, mergeSystems, buildMusicXml, contextFrom } from './omr.js';
+import { buildSystemPrompt, buildFixPrompt, buildVerifyPrompt, buildGroupingPrompt, parseLayout, parsePageRange, extractJson, validateSystem, mergeSystems, buildMusicXml, contextFrom } from './omr.js';
 import { openPdf, extractText, renderPage, imageToCanvas, grayOf, cropToBlob, cropRect, labeledPage, canvasToBlob } from './pdf.js';
 import { detectStaves, systemBands, guessGroups, splitX } from './layout.js';
 
@@ -225,19 +225,24 @@ async function handlePdf(file) {
       $('chordNote').textContent = `"${file.name}"에서 코드 ${chordLines}줄을 읽어 왔습니다. 줄 맞춤이 어긋난 곳은 직접 고쳐 주세요.`;
       return;
     }
-    const n = Math.min(pdf.numPages, MAX_PAGES);
+    const chosen = parsePageRange($('pageRange').value, pdf.numPages);
+    if ($('pageRange').value.trim() && !chosen) throw new Error('읽을 페이지를 "2-5"나 "2, 3, 5"처럼 적어 주세요.');
+    let pageNos = chosen || Array.from({ length: pdf.numPages }, (_, i) => i + 1);
+    const note = pageNos.length > MAX_PAGES ? `앞 ${MAX_PAGES}페이지만 인식했습니다.` : '';
+    pageNos = pageNos.slice(0, MAX_PAGES);
     const pages = [];
-    for (let i = 1; i <= n; i++) {
-      setStatus(`페이지 이미지 준비 중… (${i}/${n})`);
-      pages.push(await renderPage(pdf, i));
+    for (let i = 0; i < pageNos.length; i++) {
+      setStatus(`페이지 이미지 준비 중… (${i + 1}/${pageNos.length})`);
+      pages.push(await renderPage(pdf, pageNos[i]));
     }
-    await recognizePages(pages, file.name, pdf.numPages > MAX_PAGES ? `앞 ${MAX_PAGES}페이지만 인식했습니다.` : '');
+    await recognizePages(pages, file.name, note, { pageNos, userChosen: !!chosen });
   } finally {
     if (!omrAbort) setStatus('');
   }
 }
 
 const SAMPLE_ERRORS = {
+  no_score: '본문 악보 페이지를 찾지 못했습니다. "읽을 페이지"에 악보가 있는 쪽을 직접 적어 주세요.',
   cancelled: '악보 인식을 멈췄습니다.',
   not_granted: 'Claude 사용을 허용하지 않아 악보를 인식할 수 없습니다.',
   rate_limited: '요청이 너무 많습니다. 잠시 뒤 다시 시도해 주세요.',
@@ -246,25 +251,29 @@ const SAMPLE_ERRORS = {
 const sampleMessage = (e) => SAMPLE_ERRORS[e?.code] || `악보 인식 중 오류가 났습니다 (${e?.code || e?.message || e}).`;
 
 /** 페이지 하나를 단(system) 이미지들로 자른다. */
-async function splitPage(sample, canvas, pageNo, pageCount, maxParts) {
+async function splitPage(sample, canvas, pageNo, pageCount, maxParts, { multi, userChosen }) {
   const gray = grayOf(canvas);
   const W = canvas.width;
   const H = canvas.height;
   const { staves, skew, xRef } = detectStaves(gray, W, H);
   if (staves.length === 0) {
-    // 오선을 못 찾음(기울어진 사진 등) → 페이지 통째로
+    // 여러 페이지 중 오선이 없는 페이지(표지·해설 등)는 건너뛴다. 사진 한 장이면 통째로 보낸다.
+    if (multi && !userChosen) return { skipped: true };
     return [{ blobs: [await cropToBlob(canvas, 0, H, 2400)], page: pageNo }];
   }
   let groups = null;
-  if (staves.length > 1) {
-    setStatus(`${pageNo}/${pageCount} 페이지: 단 나누는 중…`);
+  if (staves.length > 1 || multi) {
+    setStatus(`${pageNo} 페이지: 본문 악보인지 확인하고 단 나누는 중… (${pageCount}쪽 중)`);
     try {
       const { text } = await sample(buildGroupingPrompt(staves.length), {
         images: [await labeledPage(canvas, staves)],
         modelTier: 'default',
         signal: omrAbort.signal,
       });
-      groups = parseGroups(text, staves.length);
+      const layout = parseLayout(text, staves.length);
+      // 직접 고른 페이지는 판단과 상관없이 읽는다
+      if (!layout.main && !userChosen) return { skipped: true };
+      groups = layout.groups;
     } catch (e) {
       if (e?.code === 'cancelled' || e?.code === 'not_granted') throw e;
     }
@@ -371,7 +380,7 @@ async function transcribeSystem(sample, task, index, total, context, onProgress,
   return { json, problems, changes };
 }
 
-async function recognizePages(canvases, name, note = '') {
+async function recognizePages(canvases, name, note = '', { pageNos = canvases.map((_, i) => i + 1), userChosen = false } = {}) {
   const sample = window.claude?.use ? await window.claude.use('sample') : null;
   if (!sample) {
     throw new Error('오선 악보 인식은 claude.ai에서 이 페이지를 열었을 때만 쓸 수 있습니다. 글자로 된 코드 악보 PDF는 어디서나 됩니다.');
@@ -398,10 +407,15 @@ async function recognizePages(canvases, name, note = '') {
   try {
     // 1) 페이지 → 단 이미지
     const tasks = [];
+    const skipped = [];
     for (let i = 0; i < canvases.length; i++) {
-      setStatus(`${i + 1}/${canvases.length} 페이지: 오선 찾는 중…`);
-      tasks.push(...(await splitPage(sample, canvases[i], i + 1, canvases.length, maxParts)));
+      setStatus(`${pageNos[i]} 페이지: 오선 찾는 중…`);
+      const r = await splitPage(sample, canvases[i], pageNos[i], canvases.length, maxParts, { multi: canvases.length > 1, userChosen });
+      if (r.skipped) skipped.push(pageNos[i]);
+      else tasks.push(...r);
     }
+    if (skipped.length) notes.push(`표지·광고 등 본문 악보가 아닌 것으로 보여 ${skipped.join(', ')}쪽은 건너뛰었습니다. 필요하면 "읽을 페이지"에 직접 적어 주세요.`);
+    if (!tasks.length) throw { code: 'no_score' };
 
     // 2) 단마다 받아 적기 (첫 단으로 파트 구성을 정한 뒤 나머지는 2개씩 동시에)
     results = new Array(tasks.length);

@@ -156,3 +156,14 @@ test('같은 글자 지시(rit. 등)가 여러 오선에 있으면 한 번만', 
   assert.equal((xml.match(/>rit\.</g) || []).length, 1);
   assert.equal((xml.match(/<p\/>/g) || []).length, 2); // 셈여림은 오선마다 유지
 });
+
+test('페이지 판단·페이지 범위', async () => {
+  const { parseLayout, parsePageRange } = await import('../src/omr.js');
+  assert.deepEqual(parseLayout('{"main": false, "systems": []}', 4), { main: false, groups: null });
+  assert.deepEqual(parseLayout('{"main": true, "systems": [[1,2],[3]]}', 3), { main: true, groups: [[0, 1], [2]] });
+  assert.deepEqual(parseLayout('{"systems": [[1],[2]]}', 2).main, true);
+  assert.deepEqual(parsePageRange('2-5', 6), [2, 3, 4, 5]);
+  assert.deepEqual(parsePageRange('2~3, 5 9', 6), [2, 3, 5]);
+  assert.equal(parsePageRange('', 6), null);
+  assert.equal(parsePageRange('abc', 6), null);
+});

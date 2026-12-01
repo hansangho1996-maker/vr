@@ -113,6 +113,8 @@ select, input[type="number"] {
 .drop span { color: var(--muted); font-size: 13px; }
 .drop.over { border-color: var(--accent); }
 
+.pagerow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; font-size: 14px; color: var(--muted); }
+.pagerow input { flex: 1 1 240px; min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .modes { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); margin: 12px 0 0; padding: 8px 14px 12px; display: grid; gap: 6px; }
 .modes legend { font-size: 13px; color: var(--muted); padding: 0 4px; }
 .check { display: flex; gap: 8px; align-items: flex-start; margin-top: 4px; color: var(--muted); font-size: 14px; cursor: pointer; }

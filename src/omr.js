@@ -106,21 +106,45 @@ ${JSON.stringify(json)}`;
 }
 
 export function buildGroupingPrompt(count) {
-  return `첨부한 악보 페이지의 오선마다 왼쪽에 빨간 번호(1~${count})를 붙였다.
-동시에 연주되는 오선끼리(단, system) 묶어서 아래 형식의 JSON만 출력하라.
-{"systems": [[1, 2], [3, 4, 5]]}
-판단 근거: 왼쪽의 중괄호·대괄호·세로줄, 마디선의 위치, 가사가 붙은 성악 오선과 그 아래 피아노 오선의 관계, 단 사이의 넓은 여백.
-모든 번호를 순서대로 한 번씩만 써야 한다.`;
+  return `첨부한 악보 페이지의 오선마다 왼쪽에 빨간 번호(1~${count})를 붙였다. 두 가지를 판단해 아래 형식의 JSON만 출력하라.
+{"main": true, "systems": [[1, 2], [3, 4, 5]]}
+
+1) "main": 이 페이지가 곡의 본문 악보이면 true. 아래 경우는 false:
+   표지(큰 제목·작곡가·가격·출판사, 조성별 작은 견본 악보), 광고(다른 곡들의 악보 사진이나 목록), 목차, 해설·가사만 있는 페이지, 다른 곡의 미리보기.
+2) "systems": 동시에 연주되는 오선끼리(단, system) 묶는다. 판단 근거: 왼쪽의 중괄호·대괄호·세로줄, 마디선의 위치, 가사가 붙은 성악 오선과 그 아래 피아노 오선의 관계, 단 사이의 넓은 여백. 모든 번호를 순서대로 한 번씩만 써야 한다. "main"이 false면 빈 배열이어도 된다.`;
 }
 
-/** 단 묶음 응답 검증: 1..n을 순서대로 빠짐없이 나눈 것인지 */
-export function parseGroups(text, n) {
+/** 페이지 판단 응답: { main: 본문 악보인가, groups: 단 묶음(검증 실패 시 null) } */
+export function parseLayout(text, n) {
   const obj = extractJson(text);
+  const main = obj.main !== false;
   const groups = obj.systems;
-  if (!Array.isArray(groups)) return null;
-  const flat = groups.flat();
-  if (flat.length !== n || flat.some((v, i) => v !== i + 1)) return null;
-  return groups.map((g) => g.map((v) => v - 1));
+  let ok = Array.isArray(groups);
+  if (ok) {
+    const flat = groups.flat();
+    ok = flat.length === n && flat.every((v, i) => v === i + 1);
+  }
+  return { main, groups: ok ? groups.map((g) => g.map((v) => v - 1)) : null };
+}
+
+/** 단 묶음 응답 검증: 1..n을 순서대로 빠짐없이 나눈 것인지 (예전 이름) */
+export function parseGroups(text, n) {
+  return parseLayout(text, n).groups;
+}
+
+/** "2-5, 7" → [2,3,4,5,7]. 비었거나 잘못되면 null */
+export function parsePageRange(input, max) {
+  const str = String(input || '').trim();
+  if (!str) return null;
+  const pages = new Set();
+  for (const part of str.split(/[,\s]+/).filter(Boolean)) {
+    const m = /^(\d+)(?:\s*[-~]\s*(\d+))?$/.exec(part);
+    if (!m) return null;
+    const a = parseInt(m[1], 10);
+    const b = m[2] ? parseInt(m[2], 10) : a;
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) if (i >= 1 && i <= max) pages.add(i);
+  }
+  return pages.size ? [...pages].sort((x, y) => x - y) : null;
 }
 
 /** 모델 응답 텍스트에서 JSON 객체를 꺼낸다. */

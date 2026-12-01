@@ -71,10 +71,21 @@
       </label>
       <button type="button" id="loadSample" class="ghost">예제 악보 불러오기</button>
     </div>
-    <label class="check no-print" for="precise">
-      <input type="checkbox" id="precise" checked>
-      <span><strong>정밀 인식</strong> — 받아 적은 결과를 다시 그려 원본과 한 번 더 대조합니다. 더 정확하지만 시간과 사용량이 약 2배 듭니다.</span>
-    </label>
+    <fieldset class="modes no-print">
+      <legend>오선 악보 인식 모드</legend>
+      <label class="check" for="modePrecise">
+        <input type="radio" name="omrMode" id="modePrecise" value="precise" checked>
+        <span><strong>정밀</strong> — 받아 적기와 원본 대조를 모두 가장 성능 좋은 모델로 합니다. 가장 정확하지만 사용량이 가장 많아요.</span>
+      </label>
+      <label class="check" for="modeSave">
+        <input type="radio" name="omrMode" id="modeSave" value="save">
+        <span><strong>절약</strong> — 받아 적기는 가벼운 모델로, 원본 대조만 가장 좋은 모델로 합니다. 정밀보다 사용량이 꽤 적고 틀린 음은 대조 단계에서 잡아요.</span>
+      </label>
+      <label class="check" for="modeMin">
+        <input type="radio" name="omrMode" id="modeMin" value="min">
+        <span><strong>최소</strong> — 가벼운 모델로 받아 적기만 하고 대조는 건너뜁니다. 사용량이 가장 적지만 틀린 음이 더 남을 수 있어요.</span>
+      </label>
+    </fieldset>
     <div class="actions no-print" id="xmlActions" hidden>
       <span id="fileName" class="fname"></span>
       <div class="seg" role="group" aria-label="보기">

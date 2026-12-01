@@ -325,11 +325,11 @@ async function renderSystemPng(json) {
 }
 
 /** 단 하나를 받아 적고 → 박자 검사·검토 → (정밀 모드) 다시 그려서 원본과 대조·교정 */
-async function transcribeSystem(sample, task, index, total, context, onProgress, precise) {
+async function transcribeSystem(sample, task, index, total, context, onProgress, { verify, readTier, verifyTier }) {
   const parts = task.blobs.length;
-  const ask = (prompt, images = task.blobs) => sample(prompt, {
+  const ask = (prompt, images = task.blobs, tier = readTier) => sample(prompt, {
     images,
-    modelTier: 'complex',
+    modelTier: tier,
     signal: omrAbort.signal,
     onText: ({ text }) => onProgress(text.length),
   });
@@ -347,12 +347,12 @@ async function transcribeSystem(sample, task, index, total, context, onProgress,
     }
   }
   let changes = [];
-  if (precise) {
+  if (verify) {
     onProgress(0, 'verify');
     try {
       const rendered = await renderSystemPng(json);
       if (rendered) {
-        const obj = extractJson((await ask(buildVerifyPrompt(json, parts), [...task.blobs, rendered])).text);
+        const obj = extractJson((await ask(buildVerifyPrompt(json, parts), [...task.blobs, rendered], verifyTier)).text);
         const fixed = obj.system && obj.system.measures ? obj.system : null;
         if (fixed) {
           const after = validateSystem(fixed, opts);
@@ -382,7 +382,15 @@ async function recognizePages(canvases, name, note = '') {
   showPages(await Promise.all(canvases.map((c) => canvasToBlob(c))));
   const maxImages = limits.images.maxCount ?? 1;
   // 정밀 인식은 (원본 조각들 + 다시 그린 그림)을 한 번에 보낸다
-  const precise = $('precise').checked && maxImages >= 2;
+  const mode = document.querySelector('input[name="omrMode"]:checked')?.value || 'precise';
+  const tiers = limits.modelTiers || ['default', 'complex', 'quick'];
+  const pick = (want) => (tiers.includes(want) ? want : tiers.includes('default') ? 'default' : tiers[0]);
+  const plan = {
+    verify: mode !== 'min' && maxImages >= 2,
+    readTier: pick(mode === 'precise' ? 'complex' : 'default'),
+    verifyTier: pick('complex'),
+  };
+  const precise = plan.verify;
   const maxParts = precise ? (maxImages >= 3 ? 2 : 1) : Math.min(2, maxImages);
   omrAbort = new AbortController();
   const notes = note ? [note] : [];
@@ -412,7 +420,7 @@ async function recognizePages(canvases, name, note = '') {
         if (stage) stageLabel = { fix: '박자 검토', verify: '원본과 대조' }[stage];
         status[i] = chars ? `${stageLabel} ${Math.round(chars / 100) / 10}k자` : stageLabel;
         show();
-      }, precise);
+      }, plan);
       status[i] = '';
       results[i] = r;
       show();
@@ -455,7 +463,8 @@ async function recognizePages(canvases, name, note = '') {
   if (unsure.length) notes.push(`${unsure.join(', ')}번째 단은 박자가 맞지 않는 마디가 있어요. 특히 확인해 주세요.`);
 
   const corrected = (results || []).reduce((a, r) => a + (r && !r.failed ? r.changes.length : 0), 0);
-  if (precise) notes.push(`원본과 대조해서 ${corrected}곳을 고쳤습니다.`);
+  const modeName = { precise: '정밀', save: '절약', min: '최소' }[mode];
+  notes.push(precise ? `${modeName} 모드: 원본과 대조해서 ${corrected}곳을 고쳤습니다.` : `${modeName} 모드로 읽었습니다.`);
   const base = name.replace(/(\.(pdf|png|jpe?g|webp|heic|gif|tiff?|bmp))+$/i, '');
   const merged = mergeSystems(ok);
   if (!merged.title) merged.title = base;
@@ -587,6 +596,14 @@ el.file.addEventListener('change', () => handleFile(el.file.files[0]));
 ['dragenter', 'dragover'].forEach((t) => el.drop.addEventListener(t, (e) => { e.preventDefault(); el.drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach((t) => el.drop.addEventListener(t, () => el.drop.classList.remove('over')));
 el.drop.addEventListener('drop', (e) => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); });
+try {
+  const saved = localStorage.getItem('ijo-omr-mode');
+  const el0 = saved && document.querySelector(`input[name="omrMode"][value="${saved}"]`);
+  if (el0) el0.checked = true;
+} catch { /* 저장소를 못 쓰면 기본값 */ }
+document.querySelectorAll('input[name="omrMode"]').forEach((r) => r.addEventListener('change', () => {
+  try { localStorage.setItem('ijo-omr-mode', r.value); } catch { /* 무시 */ }
+}));
 $('loadSample').addEventListener('click', () => { $('pagesBox').hidden = true; loadXml(SAMPLE_MUSICXML, '예제 멜로디.musicxml'); });
 $('omrStop').addEventListener('click', () => omrAbort?.abort());
 el.viewResult.addEventListener('click', () => setView('result'));

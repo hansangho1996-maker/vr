@@ -105,6 +105,48 @@ ${RULES}
 ${JSON.stringify(json)}`;
 }
 
+export function buildMelodyPrompt(json, parts = 1) {
+  const sys = normalizeSystem(json);
+  const clef = sys.staves?.[0]?.clef || 'G';
+  const current = (sys.measures || []).map((m, i) => ({ measure: i + 1, staff0: voicesOf(m.staves?.[0]) }));
+  return `첨부 이미지는 악보 한 단에서 맨 위 오선(${sys.staves?.[0]?.part || '성악'}, 음자리표 ${clef})만 크게 잘라낸 것이다${parts > 1 ? ` (마디선에서 ${parts}조각으로 나눔, 왼쪽부터 순서대로)` : ''}.
+각 조각의 오른쪽 빨간 눈금은 오선 줄(실선)과 덧줄 자리(점선)의 음이름이다. 음표 머리의 중심이 어느 줄 위에 있는지, 두 줄 사이 칸에 있는지 눈금과 수평으로 맞춰 확인하라 (칸의 음은 위아래 줄 이름의 사이 음).
+조표와 마디 안 임시표를 반영한 실제 음 이름으로, 이 오선의 음을 마디마다 처음부터 다시 꼼꼼히 읽어라. 그리고 아래 "현재 받아 적은 것"과 비교해 음높이·리듬·쉼표를 바로잡아라.
+가사("ly"), 이음줄, 붙임줄, 늘임표 등 다른 정보는 그대로 유지한다. 마디 수를 바꾸지 마라.
+
+아래 형식의 JSON만 출력하라:
+{"changes": ["3마디: 두 번째 8분음표 F4 → A4", ...], "measures": [ [[이 오선 1마디의 성부들]], [[2마디]], ... ]}
+"measures"는 마디 수(${current.length})만큼, 각 마디는 현재와 같은 형식(성부 배열의 배열)이다.
+
+현재 받아 적은 것:
+${JSON.stringify(current)}`;
+}
+
+/** 선율 재확인 결과를 맨 위 오선에 반영. 박자 길이가 나빠지는 마디는 원래 것을 유지한다. */
+export function applyMelody(json, answer) {
+  const sys = normalizeSystem(json);
+  const meas = answer && Array.isArray(answer.measures) ? answer.measures : null;
+  if (!meas || meas.length !== (sys.measures || []).length) return { json, applied: 0 };
+  let time = timeParts(sys.time);
+  let applied = 0;
+  const measures = sys.measures.map((m, i) => {
+    if (m.time) time = timeParts(m.time);
+    const len = measureLength(time);
+    const sum = (vs) => voicesOf(vs)[0].filter((e) => !e.g).reduce((a, e) => a + durationOf(e), 0);
+    const before = voicesOf(m.staves?.[0]);
+    const after = voicesOf(meas[i]);
+    const okBefore = sum(before) === len || (i === 0 && sum(before) < len);
+    const okAfter = sum(after) === len || sum(after) === sum(before);
+    if (!okAfter && okBefore) return m;
+    if (JSON.stringify(before) === JSON.stringify(after)) return m;
+    applied++;
+    const staves = [...(m.staves || [])];
+    staves[0] = after;
+    return { ...m, staves };
+  });
+  return { json: { ...sys, measures }, applied };
+}
+
 export function buildGroupingPrompt(count) {
   return `첨부한 악보 페이지의 오선마다 왼쪽에 빨간 번호(1~${count})를 붙였다. 두 가지를 판단해 아래 형식의 JSON만 출력하라.
 {"main": true, "systems": [[1, 2], [3, 4, 5]]}

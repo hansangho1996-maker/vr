@@ -105,9 +105,18 @@ export function detectStaves(gray, w, h) {
     }
   }
   const med = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
-  const staves = clusters
+  const all = clusters
     .map((c) => ({ top: med(c.tops), bottom: med(c.bottoms), spacing: c.spacing, hits: c.tops.length }))
     .sort((a, b) => a.top - b.top);
+  // 띠 하나에서만 보인 '오선'은 빔·글자·연필 자국일 수 있다:
+  // 줄 간격이 다른 오선들과 많이 다르거나, 더 확실한 오선과 겹치면 버린다.
+  const sure = all.filter((st) => st.hits >= 2);
+  const medSp = sure.length ? med(sure.map((st) => st.spacing)) : null;
+  const staves = all.filter((st) => {
+    if (st.hits >= 2 || medSp === null) return true;
+    if (Math.abs(st.spacing - medSp) > medSp * 0.2) return false;
+    return !all.some((o) => o !== st && o.hits > st.hits && Math.abs(o.top - st.top) < medSp * 4.5);
+  });
   return { staves, skew, xRef };
 }
 

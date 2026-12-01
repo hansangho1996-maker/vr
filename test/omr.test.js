@@ -167,3 +167,18 @@ test('페이지 판단·페이지 범위', async () => {
   assert.equal(parsePageRange('', 6), null);
   assert.equal(parsePageRange('abc', 6), null);
 });
+
+test('선율 재확인 결과 반영', async () => {
+  const { applyMelody, buildMelodyPrompt } = await import('../src/omr.js');
+  const fixedVoice = [[{ p: 'Ab4', d: 'h', dot: 1, ly: ['국', '달'] }, { p: 'F4', d: '8' }, { p: 'Eb4', d: '8' }]];
+  const r = applyMelody(sys2, { measures: [fixedVoice] });
+  assert.equal(r.applied, 1);
+  assert.equal(r.json.measures[0].staves[0][0][2].p, 'Eb4');
+  assert.equal(r.json.measures[0].staves[1][0][0].r, 1); // 피아노는 그대로
+  // 박자가 틀어지는 답은 무시
+  const bad = applyMelody(sys2, { measures: [[[{ p: 'C5', d: 'q' }]]] });
+  assert.equal(bad.applied, 0);
+  // 마디 수가 다르면 무시
+  assert.equal(applyMelody(sys2, { measures: [] }).applied, 0);
+  assert.match(buildMelodyPrompt(sys2, 2), /2조각/);
+});

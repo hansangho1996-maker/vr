@@ -3,8 +3,8 @@ import { transposeChordText, detectKey as detectChordKey } from './chords.js';
 import { transposeMusicXml, detectKey as detectXmlKey } from './musicxml.js';
 import { SAMPLE_MUSICXML, SAMPLE_CHORDS } from './sample.js';
 import { isChordLine } from './chords.js';
-import { buildSystemPrompt, buildFixPrompt, buildVerifyPrompt, buildGroupingPrompt, parseLayout, parsePageRange, extractJson, validateSystem, mergeSystems, buildMusicXml, contextFrom } from './omr.js';
-import { openPdf, extractText, renderPage, imageToCanvas, grayOf, cropToBlob, cropRect, labeledPage, canvasToBlob } from './pdf.js';
+import { buildSystemPrompt, buildFixPrompt, buildVerifyPrompt, buildMelodyPrompt, applyMelody, buildGroupingPrompt, parseLayout, parsePageRange, extractJson, validateSystem, mergeSystems, buildMusicXml, contextFrom } from './omr.js';
+import { openPdf, extractText, renderPage, imageToCanvas, grayOf, cropToBlob, cropRect, melodyCrop, labeledPage, canvasToBlob } from './pdf.js';
 import { detectStaves, systemBands, guessGroups, splitX } from './layout.js';
 
 const $ = (id) => document.getElementById(id);
@@ -288,7 +288,18 @@ async function splitPage(sample, canvas, pageNo, pageCount, maxParts, { multi, u
     const blobs = x
       ? [await cropRect(canvas, 0, x + 4, b.y0, b.y1), await cropRect(canvas, x - 4, W, b.y0, b.y1)]
       : [await cropRect(canvas, 0, W, b.y0, b.y1, 2400, 2400 * 900)];
-    out.push({ blobs, page: pageNo });
+    // 맨 위 오선만 크게 자를 위치 (성악 선율 재확인용; 음자리표를 알게 된 뒤에 그린다)
+    const g = groups[k];
+    const top = staves[g[0]];
+    const next = g.length > 1 ? staves[g[1]] : null;
+    const shift = Math.abs(W * skew) / 2;
+    const melody = g.length > 1 ? {
+      canvas, staff: top, skew, xRef, x,
+      y0: Math.max(0, Math.round(Math.max(b.y0, top.top - top.spacing * 4.5) - shift)),
+      y1: Math.min(H, Math.round(Math.min(next.top - top.spacing * 0.8, top.bottom + top.spacing * 8) + shift)),
+      W,
+    } : null;
+    out.push({ blobs, page: pageNo, melody });
   }
   return out;
 }
@@ -334,7 +345,9 @@ async function renderSystemPng(json) {
 }
 
 /** 단 하나를 받아 적고 → 박자 검사·검토 → (정밀 모드) 다시 그려서 원본과 대조·교정 */
-async function transcribeSystem(sample, task, index, total, context, onProgress, { verify, readTier, verifyTier }) {
+const normalizeStaves = (json) => (Array.isArray(json?.staves) ? json.staves : (json?.parts || []).map((p) => ({ part: p.name, clef: p.clef })));
+
+async function transcribeSystem(sample, task, index, total, context, onProgress, { verify, melodyCheck, readTier, verifyTier }) {
   const parts = task.blobs.length;
   const ask = (prompt, images = task.blobs, tier = readTier) => sample(prompt, {
     images,
@@ -377,6 +390,27 @@ async function transcribeSystem(sample, task, index, total, context, onProgress,
       if (e?.code === 'cancelled') throw e;
     }
   }
+  // 성악 선율 재확인: 맨 위 오선만 크게, 음이름 눈금을 붙여 다시 읽는다
+  const st = normalizeStaves(json);
+  if (melodyCheck && task.melody && st.length > 1 && st[0].part !== st[1].part) {
+    onProgress(0, 'melody');
+    try {
+      const m = task.melody;
+      const clef = st[0].clef || 'G';
+      const imgs = m.x
+        ? [await melodyCrop(m.canvas, 0, m.x + 4, m.y0, m.y1, m.staff, m.skew, m.xRef, clef),
+          await melodyCrop(m.canvas, m.x - 4, m.W, m.y0, m.y1, m.staff, m.skew, m.xRef, clef)]
+        : [await melodyCrop(m.canvas, 0, m.W, m.y0, m.y1, m.staff, m.skew, m.xRef, clef)];
+      const obj = extractJson((await ask(buildMelodyPrompt(json, imgs.length), imgs, verifyTier)).text);
+      const r = applyMelody(json, obj);
+      if (r.applied) {
+        json = r.json;
+        changes = changes.concat(Array.isArray(obj.changes) ? obj.changes.map((c) => `선율: ${c}`) : []);
+      }
+    } catch (e) {
+      if (e?.code === 'cancelled') throw e;
+    }
+  }
   return { json, problems, changes };
 }
 
@@ -396,6 +430,7 @@ async function recognizePages(canvases, name, note = '', { pageNos = canvases.ma
   const pick = (want) => (tiers.includes(want) ? want : tiers.includes('default') ? 'default' : tiers[0]);
   const plan = {
     verify: mode !== 'min' && maxImages >= 2,
+    melodyCheck: mode === 'precise',
     readTier: pick(mode === 'precise' ? 'complex' : 'default'),
     verifyTier: pick('complex'),
   };
@@ -423,7 +458,7 @@ async function recognizePages(canvases, name, note = '', { pageNos = canvases.ma
     const show = () => {
       const done = results.filter(Boolean).length;
       const active = status.map((s, i) => (s ? `${i + 1}번 ${s}` : '')).filter(Boolean).join(', ');
-      setStatus(`악보 읽는 중: ${done}/${tasks.length}단 완료${active ? ` (${active})` : ''} — 단마다 ${precise ? '2~4' : '1~2'}분 걸려요.`);
+      setStatus(`악보 읽는 중: ${done}/${tasks.length}단 완료${active ? ` (${active})` : ''} — 단마다 ${mode === 'precise' ? '3~5' : precise ? '2~4' : '1~2'}분 걸려요.`);
     };
     let context = '';
     const run = async (i) => {
@@ -431,7 +466,7 @@ async function recognizePages(canvases, name, note = '', { pageNos = canvases.ma
       show();
       let stageLabel = '받아 적기';
       const r = await transcribeSystem(sample, tasks[i], i + 1, tasks.length, context, (chars, stage) => {
-        if (stage) stageLabel = { fix: '박자 검토', verify: '원본과 대조' }[stage];
+        if (stage) stageLabel = { fix: '박자 검토', verify: '원본과 대조', melody: '선율 재확인' }[stage];
         status[i] = chars ? `${stageLabel} ${Math.round(chars / 100) / 10}k자` : stageLabel;
         show();
       }, plan);
